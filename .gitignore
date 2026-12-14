@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+
+# Virtual environments
+.venv/
+venv/
+
+# Django local data and generated files
+db.sqlite3
+media/
+staticfiles/
+
+# Local environment variables
+.env
+.env.*
+!.env.example
+
+# Django migrations (keep the package marker)
+**/migrations/*.py
+!**/migrations/__init__.py

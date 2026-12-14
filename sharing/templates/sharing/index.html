@@ -1,0 +1,906 @@
+{% load static %}<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0f17" id="theme-meta">
+<title>LAN Share</title>
+<script>
+(function () {
+  var t = null;
+  try { t = localStorage.getItem("theme"); } catch (e) {}
+  if (t !== "light" && t !== "dark") {
+    t = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  }
+  document.documentElement.setAttribute("data-theme", t);
+  var m = document.getElementById("theme-meta");
+  if (m) m.setAttribute("content", t === "dark" ? "#0b0f17" : "#eef1f6");
+})();
+</script>
+<link rel="stylesheet" href="{% static 'sharing/css/style.css' %}">
+</head>
+<body data-view="devices">
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true">
+        <rect x="2" y="2" width="28" height="28"></rect>
+        <path d="M8 12h14l-3.5-3.5"></path>
+        <path d="M24 20H10l3.5 3.5"></path>
+      </svg>
+      <span>LAN Share</span>
+      <span class="state"><span id="status" class="dot"></span><span id="status-text">Offline</span></span>
+      <button id="theme" class="btn icon sm" type="button" title="Switch theme" aria-label="Switch theme"></button>
+    </div>
+
+    <div class="me">
+      <div id="me-avatar" class="avatar lg">?</div>
+      <div class="me-body">
+        <label for="name">This device</label>
+        <input id="name" class="name-input" maxlength="40" placeholder="Name this device" autocomplete="off">
+      </div>
+    </div>
+
+    <div class="share">
+      <button id="invite-toggle" class="share-head" type="button" aria-expanded="false" aria-controls="invite-body">
+        <span>Invite a device</span>
+        <span id="invite-chev" class="ico chev"></span>
+      </button>
+      <div id="invite-body" class="share-body" hidden>
+        <span class="sub">Open this link on another device</span>
+        <div class="share-row">
+          <code id="share-url">{{ share_url }}</code>
+          <button id="copy" class="btn primary sm" type="button">Copy link</button>
+        </div>
+        <div class="share-qr">
+          <img src="{{ qr_code }}" alt="QR code to open {{ share_url }}">
+          <span class="sub">Scan to open LAN Share</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="section-head">Nearby devices <span id="count" class="count">0</span></div>
+    <div id="search-wrap" class="search" hidden>
+      <input id="search" type="search" placeholder="Search devices" aria-label="Search devices" autocomplete="off">
+    </div>
+    <ul id="peers" class="list peers"></ul>
+    <div id="empty" class="radar-empty">
+      <div class="radar" aria-hidden="true"><span></span><span></span><span></span><b></b></div>
+      <strong>Looking for devices</strong>
+      <p class="sub">Anyone who opens the link will appear here.</p>
+    </div>
+  </aside>
+
+  <main class="stage">
+    <section id="panel" class="panel"></section>
+  </main>
+</div>
+
+<nav class="bottom-nav" aria-label="Sections">
+  <button id="nav-devices" class="nav-btn" type="button" aria-current="true">
+    <span>Devices</span>
+    <span id="nav-badge" class="badge" hidden>0</span>
+  </button>
+  <button id="nav-files" class="nav-btn off" type="button" aria-current="false">
+    <span>Files</span>
+  </button>
+</nav>
+
+<div id="prompts"></div>
+<div id="toasts"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+
+const SCENE = `
+<svg class="scene" viewBox="0 0 420 180" role="img" aria-label="Two devices exchanging files">
+  <g transform="translate(22 30)">
+    <rect class="lp-screen" x="0" y="0" width="118" height="78"></rect>
+    <rect class="lp-tile" x="12" y="12" width="22" height="16"></rect>
+    <rect class="lp-tile" x="40" y="12" width="22" height="16"></rect>
+    <rect class="lp-tile" x="68" y="12" width="22" height="16"></rect>
+    <rect class="lp-tile" x="12" y="34" width="22" height="16"></rect>
+    <rect class="lp-tile dim" x="40" y="34" width="22" height="16"></rect>
+    <path class="lp-base" d="M-10 86h138l-6 9H-4z"></path>
+    <text x="59" y="118">This device</text>
+  </g>
+  <g transform="translate(280 30)">
+    <rect class="lp-screen" x="0" y="0" width="118" height="78"></rect>
+    <rect class="lp-tile" x="12" y="12" width="22" height="16"></rect>
+    <rect class="lp-tile" x="40" y="12" width="22" height="16"></rect>
+    <rect class="lp-tile dim" x="68" y="12" width="22" height="16"></rect>
+    <rect class="lp-tile dim" x="12" y="34" width="22" height="16"></rect>
+    <rect class="lp-tile dim" x="40" y="34" width="22" height="16"></rect>
+    <path class="lp-base" d="M-10 86h138l-6 9H-4z"></path>
+    <text x="59" y="118">Their device</text>
+  </g>
+  <path class="wave w1" d="M192 52a24 24 0 0 1 36 0"></path>
+  <path class="wave w2" d="M182 38a40 40 0 0 1 56 0"></path>
+  <path class="wave w3" d="M172 24a56 56 0 0 1 76 0"></path>
+  <rect class="pkt p1" x="158" y="76" width="16" height="12"></rect>
+  <rect class="pkt p2" x="158" y="76" width="16" height="12"></rect>
+  <rect class="pkt p3" x="158" y="76" width="16" height="12"></rect>
+</svg>`;
+
+const ICONS = {
+  upload: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square" stroke-linejoin="miter"><path d="M12 16V4"/><path d="M7 9l5-5 5 5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>',
+  close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+  sun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter"><rect x="8" y="8" width="8" height="8"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg>',
+  moon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>',
+  chevron: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square" stroke-linejoin="miter"><path d="M6 9l6 6 6-6"/></svg>',
+  back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square" stroke-linejoin="miter"><path d="M15 5l-7 7 7 7"/></svg>',
+  devices: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter"><rect x="3" y="5" width="18" height="11"/><path d="M8 20h8M12 16v4"/></svg>',
+  files: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter"><path d="M4 4h10l6 6v10H4z"/><path d="M14 4v6h6"/></svg>'
+};
+
+const state = {
+  id: null,
+  name: "",
+  peers: [],
+  names: {},
+  seen: new Set(),
+  active: null,
+  unread: {},
+  prompts: new Map(),
+  socket: null,
+  retry: 0,
+  sending: 0,
+  view: "devices",
+  files: [],
+  filter: "all",
+  query: "",
+  invite: false,
+  loaded: false,
+  timer: null
+};
+
+function h(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (key === "class") node.className = value;
+    else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else node.setAttribute(key, value);
+  }
+  for (const child of children) {
+    if (child !== null && child !== undefined && child !== false) node.append(child);
+  }
+  return node;
+}
+
+function icon(name) {
+  const node = h("span", { class: "ico", "aria-hidden": "true" });
+  node.innerHTML = ICONS[name];
+  return node;
+}
+
+function hue(text) {
+  let n = 0;
+  for (const c of text) n = (n * 31 + c.charCodeAt(0)) % 360;
+  return n;
+}
+
+function avatar(name, size) {
+  const base = hue(name || "?");
+  const style = `background:linear-gradient(135deg,hsl(${base} 65% 52%),hsl(${(base + 40) % 360} 65% 42%))`;
+  return h("div", { class: "avatar" + (size ? " " + size : ""), style }, (name || "?").charAt(0).toUpperCase());
+}
+
+function extOf(name) {
+  const i = name.lastIndexOf(".");
+  return i > 0 ? name.slice(i + 1, i + 5).toUpperCase() : "FILE";
+}
+
+function fmt(bytes) {
+  const units = ["B", "KB", "MB", "GB"];
+  let i = 0;
+  while (bytes >= 1024 && i < units.length - 1) {
+    bytes /= 1024;
+    i++;
+  }
+  return `${bytes.toFixed(i ? 1 : 0)} ${units[i]}`;
+}
+
+function fmtTime(iso) {
+  const d = new Date(iso);
+  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  if (d.toDateString() === new Date().toDateString()) return time;
+  return `${d.toLocaleDateString([], { month: "short", day: "numeric" })}, ${time}`;
+}
+
+function savedPeer() {
+  try {
+    return localStorage.getItem("active_peer");
+  } catch (e) {
+    return null;
+  }
+}
+
+function savePeer(id) {
+  try {
+    if (id) {
+      localStorage.setItem("active_peer", id);
+      localStorage.setItem("peer_name", state.names[id] || "");
+    } else {
+      localStorage.removeItem("active_peer");
+      localStorage.removeItem("peer_name");
+    }
+  } catch (e) {
+    return;
+  }
+}
+
+function store(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch (e) {
+    return;
+  }
+}
+
+function load(key) {
+  try {
+    return JSON.parse(localStorage.getItem(key));
+  } catch (e) {
+    return null;
+  }
+}
+
+function restore() {
+  const id = savedPeer();
+  if (!id) return;
+  let name = "";
+  try {
+    name = localStorage.getItem("peer_name") || "";
+  } catch (e) {
+    name = "";
+  }
+  state.active = id;
+  state.names[id] = name || "device";
+  state.files = load("files:" + id) || [];
+}
+
+function picker(props) {
+  const input = h("input", Object.assign({ type: "file", hidden: "" }, props));
+  input.addEventListener("change", () => {
+    queueFiles([...input.files]);
+    input.value = "";
+  });
+  return input;
+}
+
+function applyTheme(theme) {
+  document.documentElement.setAttribute("data-theme", theme);
+  $("theme-meta").setAttribute("content", theme === "dark" ? "#0b0f17" : "#eef1f6");
+  const btn = $("theme");
+  btn.replaceChildren(icon(theme === "dark" ? "sun" : "moon"));
+  btn.title = theme === "dark" ? "Switch to light" : "Switch to dark";
+}
+
+function toggleTheme() {
+  const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+  try {
+    localStorage.setItem("theme", next);
+  } catch (e) {}
+  applyTheme(next);
+}
+
+function toast(text, kind) {
+  const node = h("div", { class: "toast " + (kind || "") }, text);
+  $("toasts").append(node);
+  setTimeout(() => node.remove(), 4000);
+}
+
+function send(payload) {
+  if (state.socket && state.socket.readyState === WebSocket.OPEN) {
+    state.socket.send(JSON.stringify(payload));
+  }
+}
+
+function setOnline(online) {
+  $("status").classList.toggle("on", online);
+  $("status-text").textContent = online ? "Online" : "Reconnecting";
+}
+
+function setView(view) {
+  state.view = view;
+  document.body.setAttribute("data-view", view);
+  $("nav-devices").setAttribute("aria-current", String(view === "devices"));
+  $("nav-files").setAttribute("aria-current", String(view === "files"));
+  window.scrollTo(0, 0);
+}
+
+function setInvite(open) {
+  state.invite = open;
+  $("invite-body").hidden = !open;
+  $("invite-toggle").setAttribute("aria-expanded", String(open));
+}
+
+function updateNav() {
+  $("nav-files").classList.toggle("off", !state.active);
+  const total = Object.values(state.unread).reduce((a, b) => a + b, 0);
+  $("nav-badge").hidden = total === 0;
+  $("nav-badge").textContent = String(total);
+}
+
+function setName(name) {
+  state.name = name;
+  if (document.activeElement !== $("name")) $("name").value = name;
+  const fresh = avatar(name, "lg");
+  fresh.id = "me-avatar";
+  $("me-avatar").replaceWith(fresh);
+}
+
+async function register() {
+  let saved = "";
+  try {
+    saved = localStorage.getItem("device_name") || "";
+  } catch (e) {
+    saved = "";
+  }
+  const res = await fetch("/api/register/", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ device_name: saved })
+  });
+  if (!res.ok) throw new Error("register failed");
+  const data = await res.json();
+  state.id = data.device_id;
+  setName(data.device_name);
+}
+
+function scheduleRetry() {
+  const delay = Math.min(1000 * 2 ** state.retry, 8000);
+  state.retry++;
+  clearTimeout(state.timer);
+  state.timer = setTimeout(start, delay);
+}
+
+async function start() {
+  try {
+    await register();
+    openSocket();
+  } catch (e) {
+    scheduleRetry();
+  }
+}
+
+function openSocket() {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const ws = new WebSocket(`${proto}://${location.host}/ws/lan/`);
+  state.socket = ws;
+  ws.onopen = () => {
+    state.retry = 0;
+    state.loaded = false;
+    setOnline(true);
+  };
+  ws.onclose = () => {
+    if (state.socket !== ws) return;
+    setOnline(false);
+    state.peers = [];
+    renderPeers();
+    scheduleRetry();
+  };
+  ws.onmessage = event => handle(JSON.parse(event.data));
+}
+
+function handle(m) {
+  switch (m.type) {
+    case "hello":
+      setName(m.name);
+      break;
+    case "peers":
+      state.peers = m.peers;
+      for (const p of m.peers) state.names[p.id] = p.name;
+      syncPrompts();
+      syncActive();
+      if (state.active && !state.loaded) {
+        state.loaded = true;
+        loadFiles();
+      }
+      if (!state.active) {
+        const saved = savedPeer();
+        const match = state.peers.find(p => p.id === saved);
+        if (match && match.status === "connected") {
+          openPeer(saved);
+          break;
+        }
+      }
+      renderPeers();
+      break;
+    case "connect_request":
+      showPrompt(m);
+      break;
+    case "connect_result":
+      state.names[m.peer] = m.name;
+      if (m.accepted) {
+        toast(`Connected to ${m.name}`, "ok");
+        openPeer(m.peer);
+      } else if (!m.mine) {
+        toast(`${m.name} declined the request`, "bad");
+      }
+      break;
+    case "connection_closed":
+      if (m.name) toast(`${m.name} disconnected`);
+      if (savedPeer() === m.peer) savePeer(null);
+      if (state.active === m.peer) fallback();
+      break;
+    case "file_offer":
+      toast(`${m.from_name} sent ${m.name}`, "ok");
+      if (state.active === m.from) {
+        loadFiles();
+      } else {
+        state.unread[m.from] = (state.unread[m.from] || 0) + 1;
+        renderPeers();
+      }
+      break;
+    case "file_removed":
+      if (state.active === m.from) loadFiles();
+      break;
+    case "notice":
+      toast(m.message);
+      break;
+  }
+}
+
+function showPrompt(m) {
+  if (state.prompts.has(m.connection)) return;
+  const answer = accept => {
+    send({ type: "connect_response", connection: m.connection, accept });
+    node.remove();
+    state.prompts.delete(m.connection);
+  };
+  const node = h(
+    "div",
+    { class: "prompt", role: "alertdialog", "aria-label": "Connection request" },
+    avatar(m.name),
+    h("div", { class: "text" }, h("strong", {}, m.name), h("span", { class: "sub" }, "wants to connect and share files")),
+    h("button", { class: "btn", onclick: () => answer(false) }, "Decline"),
+    h("button", { class: "btn primary", onclick: () => answer(true) }, "Accept")
+  );
+  state.prompts.set(m.connection, node);
+  $("prompts").append(node);
+}
+
+function syncPrompts() {
+  const waiting = new Set(state.peers.filter(p => p.status === "pending_in").map(p => p.connection));
+  for (const [id, node] of state.prompts) {
+    if (!waiting.has(id)) {
+      node.remove();
+      state.prompts.delete(id);
+    }
+  }
+}
+
+function syncActive() {
+  if (!state.active) return;
+  const peer = state.peers.find(p => p.id === state.active);
+  if (peer && peer.status === "connected") return;
+  toast(`${state.names[state.active] || "Device"} went offline`);
+  fallback();
+}
+
+function fallback() {
+  const next = state.peers.find(p => p.status === "connected" && p.id !== state.active);
+  if (next) openPeer(next.id);
+  else leave();
+}
+
+function leave() {
+  savePeer(null);
+  state.active = null;
+  state.files = [];
+  renderPanel();
+  renderPeers();
+  setView("devices");
+}
+
+function updateChip() {
+  const chip = $("peer-chip");
+  if (!chip) return;
+  const on = state.peers.some(p => p.id === state.active && p.status === "connected");
+  chip.textContent = on ? "Connected" : "Offline, waiting";
+  chip.className = "chip " + (on ? "ok" : "wait");
+}
+
+function requestConnect(id) {
+  send({ type: "connect_request", to: id });
+  toast("Request sent");
+}
+
+function openPeer(id) {
+  if (state.active !== id) {
+    state.files = [];
+    state.filter = "all";
+  }
+  state.active = id;
+  state.loaded = true;
+  savePeer(id);
+  state.unread[id] = 0;
+  renderPeers();
+  renderPanel();
+  setView("files");
+  loadFiles();
+}
+
+function renderPeers() {
+  const list = $("peers");
+  list.replaceChildren();
+  $("empty").hidden = state.peers.length > 0;
+  $("count").textContent = String(state.peers.length);
+  $("search-wrap").hidden = state.peers.length <= 4;
+  const rank = { pending_in: 0, connected: 1, pending_out: 2, none: 3 };
+  const query = state.query.trim().toLowerCase();
+  const shown = state.peers
+    .filter(p => !query || p.name.toLowerCase().includes(query) || (p.ip || "").includes(query))
+    .sort((a, b) => (rank[a.status] ?? 4) - (rank[b.status] ?? 4) || a.name.localeCompare(b.name));
+  if (state.peers.length && !shown.length) {
+    list.append(h("li", { class: "nofiles" }, "No devices match your search."));
+  }
+  for (const p of shown) {
+    const fresh = !state.seen.has(p.id);
+    state.seen.add(p.id);
+    const unread = state.unread[p.id];
+    const badge = unread ? h("span", { class: "badge" }, String(unread)) : null;
+    const acts = [];
+    if (p.status === "none") {
+      acts.push(h("button", { class: "btn primary sm", onclick: () => requestConnect(p.id) }, "Connect"));
+    }
+    if (p.status === "pending_out") acts.push(h("span", { class: "chip wait" }, "Waiting"));
+    if (p.status === "pending_in") acts.push(h("span", { class: "chip wait" }, "Wants to connect"));
+    if (p.status === "connected") {
+      acts.push(h("button", { class: "btn primary sm", onclick: () => openPeer(p.id) }, "Open"));
+      const end = h("button", { class: "btn icon sm", title: "Disconnect", "aria-label": `Disconnect from ${p.name}`, onclick: () => send({ type: "disconnect_peer", to: p.id }) });
+      end.append(icon("close"));
+      acts.push(end);
+    }
+    const connected = p.status === "connected";
+    const cls = "peer" + (p.id === state.active ? " active" : "") + (fresh ? " enter" : "") + (connected ? " live" : "");
+    const row = h(
+      "li",
+      { class: cls },
+      avatar(p.name),
+      h("div", { class: "who" }, h("div", { class: "title" }, p.name, badge), h("div", { class: "sub" }, connected ? `Connected${p.ip ? " · " + p.ip : ""}` : p.ip || "")),
+      h("div", { class: "acts" }, ...acts)
+    );
+    if (connected) {
+      row.addEventListener("click", e => {
+        if (e.target.closest("button")) return;
+        openPeer(p.id);
+      });
+    }
+    list.append(row);
+  }
+  updateChip();
+  updateNav();
+}
+
+function renderPanel() {
+  const panel = $("panel");
+  panel.replaceChildren();
+  if (!state.active) {
+    const empty = h("div", { class: "empty-stage" });
+    empty.innerHTML = SCENE;
+    empty.append(
+      h("h2", {}, "Pick a device to share with"),
+      h("p", {}, "Tap Connect on a nearby device. When they accept, drop your files here."),
+      h("button", { class: "btn primary back-home", type: "button", onclick: () => setView("devices") }, "Find devices")
+    );
+    panel.append(empty);
+    updateNav();
+    return;
+  }
+  const name = state.names[state.active] || "device";
+  const input = picker({ multiple: "" });
+  const photos = picker({ multiple: "", accept: "image/*,video/*" });
+  const camera = picker({ accept: "image/*", capture: "environment" });
+  const pick = h(
+    "div",
+    { class: "pick" },
+    h("button", { class: "btn primary", type: "button", onclick: () => photos.click() }, "Photos"),
+    h("button", { class: "btn", type: "button", onclick: () => camera.click() }, "Camera"),
+    h("button", { class: "btn", type: "button", onclick: () => input.click() }, "Files")
+  );
+  const drop = h(
+    "div",
+    { class: "drop", role: "button", tabindex: "0", "aria-label": "Choose files to send" },
+    h("div", { class: "drop-ico" }, icon("upload")),
+    h("strong", {}, "Drop files to send"),
+    h("span", { class: "sub" }, "Tap to choose files, or paste them here")
+  );
+  drop.addEventListener("click", () => input.click());
+  drop.addEventListener("keydown", e => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      input.click();
+    }
+  });
+  const labels = { all: "All", sent: "Sent", recv: "Received" };
+  const seg = h(
+    "div",
+    { class: "seg", role: "group", "aria-label": "Filter files" },
+    ...Object.keys(labels).map(key =>
+      h(
+        "button",
+        {
+          class: "seg-btn",
+          type: "button",
+          "data-k": key,
+          "aria-pressed": String(state.filter === key),
+          onclick: () => {
+            state.filter = key;
+            renderFiles();
+          }
+        },
+        labels[key],
+        h("span", { class: "n" }, "0")
+      )
+    )
+  );
+  const back = h("button", { class: "btn icon back", type: "button", title: "Back to devices", "aria-label": "Back to devices", onclick: () => setView("devices") });
+  back.append(icon("back"));
+  panel.append(
+    h(
+      "div",
+      { class: "head" },
+      back,
+      h("div", { class: "pair" }, avatar(state.name, "sm"), h("div", { class: "link" }, h("i"), h("i"), h("i")), avatar(name, "sm")),
+      h("div", { class: "head-text" }, h("h2", {}, name), h("span", { id: "peer-chip", class: "chip ok" }, "Connected")),
+      h("button", { class: "btn", onclick: () => send({ type: "disconnect_peer", to: state.active }) }, "Disconnect")
+    ),
+    drop,
+    pick,
+    input,
+    photos,
+    camera,
+    h("ul", { id: "uploads", class: "list boxed" }),
+    h("div", { class: "files-block" }, h("div", { class: "block-bar" }, h("h3", { class: "block-head" }, "Files"), seg), h("ul", { id: "files", class: "list boxed" }))
+  );
+  renderFiles();
+  updateChip();
+  updateNav();
+}
+
+function setBusy(delta) {
+  state.sending = Math.max(0, state.sending + delta);
+  document.body.classList.toggle("busy", state.sending > 0);
+}
+
+async function queueFiles(files) {
+  const to = state.active;
+  if (!to) return;
+  for (const file of files) await uploadFile(file, to);
+}
+
+function uploadFile(file, to) {
+  return new Promise(resolve => {
+    const fill = h("i");
+    const pct = h("span", { class: "sub pct" }, "0%");
+    const row = h(
+      "li",
+      { class: "row sent" },
+      h("div", { class: "ext" }, extOf(file.name)),
+      h("div", { class: "who" }, h("div", { class: "title" }, file.name), h("div", { class: "sub" }, fmt(file.size))),
+      h("div", { class: "bar" }, fill),
+      pct
+    );
+    const uploads = $("uploads");
+    if (uploads) uploads.append(row);
+    setBusy(1);
+    const finish = () => {
+      setBusy(-1);
+      resolve();
+    };
+    const fail = () => {
+      pct.textContent = "Failed";
+      pct.className = "sub pct err";
+      setTimeout(() => row.remove(), 5000);
+      finish();
+    };
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/upload/");
+    xhr.upload.onprogress = e => {
+      if (!e.lengthComputable) return;
+      const value = Math.round((e.loaded / e.total) * 100);
+      fill.style.width = value + "%";
+      pct.textContent = value + "%";
+    };
+    xhr.onload = () => {
+      if (xhr.status === 200) {
+        row.remove();
+        if (state.active === to) loadFiles();
+        finish();
+      } else {
+        fail();
+      }
+    };
+    xhr.onerror = fail;
+    const body = new FormData();
+    body.append("to", to);
+    body.append("file", file);
+    xhr.send(body);
+  });
+}
+
+async function loadFiles() {
+  const target = state.active;
+  if (!target) return;
+  let res;
+  try {
+    res = await fetch(`/api/files/${target}/`);
+  } catch (e) {
+    return;
+  }
+  if (state.active !== target) return;
+  if (res.status === 403) {
+    fallback();
+    return;
+  }
+  if (!res.ok) return;
+  const data = await res.json();
+  state.files = data.files;
+  store("files:" + target, data.files.slice(0, 100));
+  renderFiles();
+}
+
+function renderFiles() {
+  const list = $("files");
+  if (!list) return;
+  const counts = {
+    all: state.files.length,
+    sent: state.files.filter(f => f.direction === "sent").length,
+    recv: state.files.filter(f => f.direction !== "sent").length
+  };
+  document.querySelectorAll(".seg-btn").forEach(btn => {
+    const key = btn.getAttribute("data-k");
+    btn.setAttribute("aria-pressed", String(state.filter === key));
+    btn.querySelector(".n").textContent = String(counts[key]);
+  });
+  const items = state.files.filter(f => state.filter === "all" || (state.filter === "sent" ? f.direction === "sent" : f.direction !== "sent"));
+  list.replaceChildren();
+  if (!items.length) {
+    const text = state.files.length ? "No files in this view." : "Nothing shared yet. Files you send or receive will show up here.";
+    list.append(h("li", { class: "nofiles" }, text));
+    return;
+  }
+  for (const f of items) {
+    const sent = f.direction === "sent";
+    let remove = null;
+    if (sent) {
+      let armed = false;
+      let timer = null;
+      remove = h("button", { class: "btn sm danger", type: "button" }, "Delete");
+      remove.addEventListener("click", () => {
+        if (!armed) {
+          armed = true;
+          remove.textContent = "Confirm";
+          remove.classList.add("armed");
+          timer = setTimeout(() => {
+            armed = false;
+            remove.textContent = "Delete";
+            remove.classList.remove("armed");
+          }, 3000);
+          return;
+        }
+        clearTimeout(timer);
+        removeFile(f.id);
+      });
+    }
+    list.append(
+      h(
+        "li",
+        { class: "row " + (sent ? "sent" : "recv") },
+        h("div", { class: "ext" }, extOf(f.name)),
+        h(
+          "div",
+          { class: "who" },
+          h("div", { class: "title" }, f.name),
+          h("div", { class: "sub meta" }, h("span", { class: "dir" }, sent ? "Sent" : "Received"), h("span", {}, fmt(f.size)), h("span", {}, fmtTime(f.uploaded_at)))
+        ),
+        h("div", { class: "acts" }, h("a", { class: "btn primary sm", href: `/api/download/${f.id}/` }, "Download"), remove)
+      )
+    );
+  }
+}
+
+async function removeFile(id) {
+  await fetch(`/api/delete/${id}/`, { method: "DELETE" });
+  loadFiles();
+}
+
+$("name").addEventListener("change", () => {
+  const value = $("name").value.trim();
+  if (!value) return;
+  try {
+    localStorage.setItem("device_name", value);
+  } catch (e) {
+    state.name = value;
+  }
+  send({ type: "rename", name: value });
+});
+
+$("copy").addEventListener("click", async () => {
+  const text = $("share-url").textContent.trim();
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (e) {
+    const area = h("textarea", {}, text);
+    document.body.append(area);
+    area.select();
+    document.execCommand("copy");
+    area.remove();
+  }
+  toast("Link copied", "ok");
+});
+
+$("theme").addEventListener("click", toggleTheme);
+$("invite-toggle").addEventListener("click", () => setInvite(!state.invite));
+$("search").addEventListener("input", () => {
+  state.query = $("search").value;
+  renderPeers();
+});
+$("nav-devices").addEventListener("click", () => setView("devices"));
+$("nav-files").addEventListener("click", () => {
+  if (state.active) setView("files");
+  else toast("Connect to a device first");
+});
+
+let dragDepth = 0;
+const hasFiles = e => e.dataTransfer && [...e.dataTransfer.types].includes("Files");
+
+window.addEventListener("dragenter", e => {
+  if (!hasFiles(e) || !state.active) return;
+  e.preventDefault();
+  dragDepth++;
+  document.body.classList.add("dragging");
+});
+
+window.addEventListener("dragover", e => {
+  if (hasFiles(e)) e.preventDefault();
+});
+
+window.addEventListener("dragleave", e => {
+  if (!hasFiles(e)) return;
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (!dragDepth) document.body.classList.remove("dragging");
+});
+
+window.addEventListener("drop", e => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  dragDepth = 0;
+  document.body.classList.remove("dragging");
+  if (state.active) queueFiles([...e.dataTransfer.files]);
+});
+
+window.addEventListener("paste", e => {
+  if (!state.active || !e.clipboardData) return;
+  const files = [...e.clipboardData.files];
+  if (files.length) queueFiles(files);
+});
+
+$("nav-devices").prepend(icon("devices"));
+$("nav-files").prepend(icon("files"));
+$("invite-chev").innerHTML = ICONS.chevron;
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible") return;
+  if (!state.socket || state.socket.readyState > 1) {
+    clearTimeout(state.timer);
+    state.retry = 0;
+    start();
+  } else if (state.active) {
+    loadFiles();
+  }
+});
+
+if (navigator.deviceMemory && navigator.deviceMemory <= 2) document.body.classList.add("lite");
+
+applyTheme(document.documentElement.getAttribute("data-theme"));
+restore();
+renderPeers();
+renderPanel();
+setView(state.active ? "files" : "devices");
+start();
+</script>
+</body>
+</html>
