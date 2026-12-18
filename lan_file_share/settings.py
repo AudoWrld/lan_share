@@ -1,10 +1,17 @@
+import os
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-SECRET_KEY = "django-insecure-4=3pvtv70l6kn^%zc^q0c6z1qq89x@$^1@c-es8cn_k#l&qcw5"
+DESKTOP_DATA = os.environ.get("LANSHARE_DATA")
+DATA_DIR = Path(DESKTOP_DATA) if DESKTOP_DATA else BASE_DIR
 
-DEBUG = True
+SECRET_KEY = os.environ.get(
+    "LANSHARE_SECRET",
+    "django-insecure-4=3pvtv70l6kn^%zc^q0c6z1qq89x@$^1@c-es8cn_k#l&qcw5",
+)
+
+DEBUG = not DESKTOP_DATA
 
 ALLOWED_HOSTS = ["*"]
 
@@ -54,7 +61,7 @@ ASGI_APPLICATION = "lan_file_share.asgi.application"
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.sqlite3",
-        "NAME": BASE_DIR / "db.sqlite3",
+        "NAME": DATA_DIR / "db.sqlite3",
     }
 }
 
@@ -65,7 +72,7 @@ USE_TZ = True
 
 STATIC_URL = "/static/"
 MEDIA_URL = "/media/"
-MEDIA_ROOT = BASE_DIR / "media"
+MEDIA_ROOT = DATA_DIR / "media"
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
