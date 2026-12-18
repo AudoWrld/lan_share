@@ -22,6 +22,20 @@ def settings_module():
     return match.group(1)
 
 
+def autobahn_sources():
+    spec = importlib.util.find_spec("autobahn")
+    if spec is None or not spec.submodule_search_locations:
+        return []
+    folder = Path(list(spec.submodule_search_locations)[0]) / "nvx"
+    if not folder.is_dir():
+        return []
+    return [
+        path
+        for path in folder.iterdir()
+        if path.is_file() and path.suffix in {".c", ".h"}
+    ]
+
+
 def main():
     module = settings_module()
     os.environ["DJANGO_SETTINGS_MODULE"] = module
@@ -70,6 +84,11 @@ def main():
     ]
     for name in roots:
         args += ["--collect-all", name]
+    for path in autobahn_sources():
+        args += ["--add-data", f"{path}{os.pathsep}autobahn/nvx"]
+    for name in ("_nvx_utf8validator", "_nvx_xormasker"):
+        if importlib.util.find_spec(name):
+            args += ["--hidden-import", name]
     PyInstaller.__main__.run(args)
 
 
