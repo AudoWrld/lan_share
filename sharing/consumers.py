@@ -1,15 +1,50 @@
+import hashlib
+import hmac
+import time
+import uuid
 from collections import defaultdict
 
 from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
+from django.conf import settings
 from django.db.models import Q
 from django.utils import timezone
 
 from .models import Connection, Device
 
 ONLINE = defaultdict(int)
+RECENT = defaultdict(list)
 
-KINDS = {"connect_request", "connect_response", "disconnect_peer", "rename"}
+KINDS = {"connect_request", "connect_response", "disconnect_peer", "rename", "ping"}
+
+REQUEST_LIMIT = 10
+REQUEST_WINDOW = 60
+
+
+def pair_code(connection_id):
+    digest = hmac.new(
+        settings.SECRET_KEY.encode(), str(connection_id).encode(), hashlib.sha256
+    ).digest()
+    return f"{int.from_bytes(digest[:4], 'big') % 10000:04d}"
+
+
+def allow_request(device_id):
+    now = time.monotonic()
+    window = [t for t in RECENT[device_id] if now - t < REQUEST_WINDOW]
+    if len(window) >= REQUEST_LIMIT:
+        RECENT[device_id] = window
+        return False
+    window.append(now)
+    RECENT[device_id] = window
+    return True
+
+
+def valid_uuid(value):
+    try:
+        uuid.UUID(str(value))
+        return True
+    except (ValueError, TypeError):
+        return False
 
 
 class LanConsumer(AsyncJsonWebsocketConsumer):
@@ -41,17 +76,28 @@ class LanConsumer(AsyncJsonWebsocketConsumer):
         ONLINE[self.device_id] -= 1
         if ONLINE[self.device_id] <= 0:
             ONLINE.pop(self.device_id, None)
+            RECENT.pop(self.device_id, None)
             await self.set_active(False)
         await self.channel_layer.group_send("lobby", {"type": "refresh"})
 
     async def receive_json(self, content, **kwargs):
+        if not isinstance(content, dict):
+            return
         kind = content.get("type")
         if kind in KINDS:
             await getattr(self, f"on_{kind}")(content)
 
+    async def on_ping(self, content):
+        await self.send_json({"type": "pong"})
+
     async def on_connect_request(self, content):
         to = content.get("to")
         if not to or to == self.device_id or to not in ONLINE:
+            return
+        if not allow_request(self.device_id):
+            await self.send_json(
+                {"type": "notice", "message": "Too many requests, try again shortly"}
+            )
             return
         connection_id = await self.create_request(to)
         if connection_id is None:
@@ -69,6 +115,7 @@ class LanConsumer(AsyncJsonWebsocketConsumer):
                 "connection": connection_id,
                 "from": self.device_id,
                 "name": self.device.name,
+                "code": pair_code(connection_id),
             },
         )
         await self.refresh_pair(to)
@@ -102,7 +149,7 @@ class LanConsumer(AsyncJsonWebsocketConsumer):
 
     async def on_disconnect_peer(self, content):
         to = content.get("to")
-        if not to:
+        if not to or not valid_uuid(to):
             return
         closed = await self.close_connection(to)
         if not closed:
@@ -168,6 +215,8 @@ class LanConsumer(AsyncJsonWebsocketConsumer):
 
     @database_sync_to_async
     def create_request(self, to):
+        if not valid_uuid(to):
+            return None
         other = Device.objects.filter(device_id=to).first()
         if not other:
             return None
@@ -217,6 +266,7 @@ class LanConsumer(AsyncJsonWebsocketConsumer):
                 "connection": c.id,
                 "from": str(c.from_device.device_id),
                 "name": c.from_device.name,
+                "code": pair_code(c.id),
             }
             for c in pending
         ]
@@ -243,6 +293,7 @@ class LanConsumer(AsyncJsonWebsocketConsumer):
         peers = []
         for d in devices:
             state, connection_id = states.get(d.id, ("none", None))
+            code = pair_code(connection_id) if state.startswith("pending") else None
             peers.append(
                 {
                     "id": str(d.device_id),
@@ -250,6 +301,7 @@ class LanConsumer(AsyncJsonWebsocketConsumer):
                     "ip": d.ip_address,
                     "status": state,
                     "connection": connection_id,
+                    "code": code,
                 }
             )
         return peers

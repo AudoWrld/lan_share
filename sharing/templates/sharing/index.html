@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0b0f17" id="theme-meta">
+<meta name="csrf-token" content="{{ csrf_token }}">
 <title>LAN Share</title>
 <script>
 (function () {
@@ -87,10 +88,14 @@
 </nav>
 
 <div id="prompts"></div>
-<div id="toasts"></div>
+<div id="toasts" role="status" aria-live="polite"></div>
 
 <script>
 const $ = id => document.getElementById(id);
+
+const BASE_TITLE = "LAN Share";
+const PING_EVERY = 25000;
+const PONG_TIMEOUT = 70000;
 
 const SCENE = `
 <svg class="scene" viewBox="0 0 420 180" role="img" aria-label="Two devices exchanging files">
@@ -135,6 +140,7 @@ const ICONS = {
 
 const state = {
   id: null,
+  ip: null,
   name: "",
   peers: [],
   names: {},
@@ -143,6 +149,7 @@ const state = {
   unread: {},
   prompts: new Map(),
   socket: null,
+  pong: 0,
   retry: 0,
   sending: 0,
   view: "devices",
@@ -153,6 +160,11 @@ const state = {
   loaded: false,
   timer: null
 };
+
+function csrf() {
+  const meta = document.querySelector('meta[name="csrf-token"]');
+  return meta ? meta.getAttribute("content") : "";
+}
 
 function h(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -207,6 +219,11 @@ function fmtTime(iso) {
   return `${d.toLocaleDateString([], { month: "short", day: "numeric" })}, ${time}`;
 }
 
+function where(p) {
+  if (p.ip && state.ip && p.ip === state.ip) return "This computer";
+  return p.ip || "";
+}
+
 function savedPeer() {
   try {
     return localStorage.getItem("active_peer");
@@ -231,7 +248,7 @@ function savePeer(id) {
 
 function store(key, value) {
   try {
-    localStorage.setItem(key, JSON.stringify(value));
+    sessionStorage.setItem(key, JSON.stringify(value));
   } catch (e) {
     return;
   }
@@ -239,7 +256,7 @@ function store(key, value) {
 
 function load(key) {
   try {
-    return JSON.parse(localStorage.getItem(key));
+    return JSON.parse(sessionStorage.getItem(key));
   } catch (e) {
     return null;
   }
@@ -320,6 +337,7 @@ function updateNav() {
   const total = Object.values(state.unread).reduce((a, b) => a + b, 0);
   $("nav-badge").hidden = total === 0;
   $("nav-badge").textContent = String(total);
+  document.title = total ? `(${total}) ${BASE_TITLE}` : BASE_TITLE;
 }
 
 function setName(name) {
@@ -339,12 +357,13 @@ async function register() {
   }
   const res = await fetch("/api/register/", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-CSRFToken": csrf() },
     body: JSON.stringify({ device_name: saved })
   });
   if (!res.ok) throw new Error("register failed");
   const data = await res.json();
   state.id = data.device_id;
+  state.ip = data.ip_address || null;
   setName(data.device_name);
 }
 
@@ -371,6 +390,7 @@ function openSocket() {
   ws.onopen = () => {
     state.retry = 0;
     state.loaded = false;
+    state.pong = Date.now();
     setOnline(true);
   };
   ws.onclose = () => {
@@ -383,8 +403,29 @@ function openSocket() {
   ws.onmessage = event => handle(JSON.parse(event.data));
 }
 
+function heartbeat() {
+  const ws = state.socket;
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  if (Date.now() - state.pong > PONG_TIMEOUT) {
+    state.socket = null;
+    ws.onclose = null;
+    try {
+      ws.close();
+    } catch (e) {}
+    setOnline(false);
+    state.peers = [];
+    renderPeers();
+    scheduleRetry();
+    return;
+  }
+  send({ type: "ping" });
+}
+
 function handle(m) {
   switch (m.type) {
+    case "pong":
+      state.pong = Date.now();
+      break;
     case "hello":
       setName(m.name);
       break;
@@ -426,8 +467,12 @@ function handle(m) {
       break;
     case "file_offer":
       toast(`${m.from_name} sent ${m.name}`, "ok");
-      if (state.active === m.from) {
+      if (state.active === m.from && document.visibilityState === "visible") {
         loadFiles();
+      } else if (state.active === m.from) {
+        state.unread[m.from] = (state.unread[m.from] || 0) + 1;
+        loadFiles();
+        renderPeers();
       } else {
         state.unread[m.from] = (state.unread[m.from] || 0) + 1;
         renderPeers();
@@ -449,11 +494,12 @@ function showPrompt(m) {
     node.remove();
     state.prompts.delete(m.connection);
   };
+  const detail = m.code ? `wants to connect · code ${m.code}` : "wants to connect and share files";
   const node = h(
     "div",
     { class: "prompt", role: "alertdialog", "aria-label": "Connection request" },
     avatar(m.name),
-    h("div", { class: "text" }, h("strong", {}, m.name), h("span", { class: "sub" }, "wants to connect and share files")),
+    h("div", { class: "text" }, h("strong", {}, m.name), h("span", { class: "sub" }, detail)),
     h("button", { class: "btn", onclick: () => answer(false) }, "Decline"),
     h("button", { class: "btn primary", onclick: () => answer(true) }, "Accept")
   );
@@ -541,12 +587,17 @@ function renderPeers() {
     state.seen.add(p.id);
     const unread = state.unread[p.id];
     const badge = unread ? h("span", { class: "badge" }, String(unread)) : null;
+    const place = where(p);
     const acts = [];
     if (p.status === "none") {
       acts.push(h("button", { class: "btn primary sm", onclick: () => requestConnect(p.id) }, "Connect"));
     }
-    if (p.status === "pending_out") acts.push(h("span", { class: "chip wait" }, "Waiting"));
-    if (p.status === "pending_in") acts.push(h("span", { class: "chip wait" }, "Wants to connect"));
+    if (p.status === "pending_out") {
+      acts.push(h("span", { class: "chip wait" }, p.code ? `Waiting · code ${p.code}` : "Waiting"));
+    }
+    if (p.status === "pending_in") {
+      acts.push(h("span", { class: "chip wait" }, p.code ? `Wants to connect · code ${p.code}` : "Wants to connect"));
+    }
     if (p.status === "connected") {
       acts.push(h("button", { class: "btn primary sm", onclick: () => openPeer(p.id) }, "Open"));
       const end = h("button", { class: "btn icon sm", title: "Disconnect", "aria-label": `Disconnect from ${p.name}`, onclick: () => send({ type: "disconnect_peer", to: p.id }) });
@@ -559,7 +610,7 @@ function renderPeers() {
       "li",
       { class: cls },
       avatar(p.name),
-      h("div", { class: "who" }, h("div", { class: "title" }, p.name, badge), h("div", { class: "sub" }, connected ? `Connected${p.ip ? " · " + p.ip : ""}` : p.ip || "")),
+      h("div", { class: "who" }, h("div", { class: "title" }, p.name, badge), h("div", { class: "sub" }, connected ? `Connected${place ? " · " + place : ""}` : place)),
       h("div", { class: "acts" }, ...acts)
     );
     if (connected) {
@@ -690,7 +741,8 @@ function uploadFile(file, to) {
       setBusy(-1);
       resolve();
     };
-    const fail = () => {
+    const fail = reason => {
+      if (reason) toast(reason, "bad");
       pct.textContent = "Failed";
       pct.className = "sub pct err";
       setTimeout(() => row.remove(), 5000);
@@ -698,6 +750,7 @@ function uploadFile(file, to) {
     };
     const xhr = new XMLHttpRequest();
     xhr.open("POST", "/api/upload/");
+    xhr.setRequestHeader("X-CSRFToken", csrf());
     xhr.upload.onprogress = e => {
       if (!e.lengthComputable) return;
       const value = Math.round((e.loaded / e.total) * 100);
@@ -709,11 +762,17 @@ function uploadFile(file, to) {
         row.remove();
         if (state.active === to) loadFiles();
         finish();
-      } else {
-        fail();
+        return;
       }
+      let reason = "";
+      try {
+        reason = JSON.parse(xhr.responseText).error || "";
+      } catch (e) {
+        reason = "";
+      }
+      fail(reason);
     };
-    xhr.onerror = fail;
+    xhr.onerror = () => fail("");
     const body = new FormData();
     body.append("to", to);
     body.append("file", file);
@@ -785,6 +844,7 @@ function renderFiles() {
         removeFile(f.id);
       });
     }
+    const status = sent ? h("span", {}, f.downloaded ? "Downloaded" : "Not downloaded yet") : null;
     list.append(
       h(
         "li",
@@ -794,7 +854,7 @@ function renderFiles() {
           "div",
           { class: "who" },
           h("div", { class: "title" }, f.name),
-          h("div", { class: "sub meta" }, h("span", { class: "dir" }, sent ? "Sent" : "Received"), h("span", {}, fmt(f.size)), h("span", {}, fmtTime(f.uploaded_at)))
+          h("div", { class: "sub meta" }, h("span", { class: "dir" }, sent ? "Sent" : "Received"), h("span", {}, fmt(f.size)), h("span", {}, fmtTime(f.uploaded_at)), status)
         ),
         h("div", { class: "acts" }, h("a", { class: "btn primary sm", href: `/api/download/${f.id}/` }, "Download"), remove)
       )
@@ -803,7 +863,11 @@ function renderFiles() {
 }
 
 async function removeFile(id) {
-  await fetch(`/api/delete/${id}/`, { method: "DELETE" });
+  try {
+    await fetch(`/api/delete/${id}/`, { method: "DELETE", headers: { "X-CSRFToken": csrf() } });
+  } catch (e) {
+    toast("Could not delete file", "bad");
+  }
   loadFiles();
 }
 
@@ -884,6 +948,10 @@ $("invite-chev").innerHTML = ICONS.chevron;
 
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible") return;
+  if (state.active && state.unread[state.active]) {
+    state.unread[state.active] = 0;
+    renderPeers();
+  }
   if (!state.socket || state.socket.readyState > 1) {
     clearTimeout(state.timer);
     state.retry = 0;
@@ -894,6 +962,8 @@ document.addEventListener("visibilitychange", () => {
 });
 
 if (navigator.deviceMemory && navigator.deviceMemory <= 2) document.body.classList.add("lite");
+
+setInterval(heartbeat, PING_EVERY);
 
 applyTheme(document.documentElement.getAttribute("data-theme"));
 restore();
